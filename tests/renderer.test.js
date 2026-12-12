@@ -151,6 +151,23 @@ test('rising windows preserve played notes, active keys and effects across arbit
   }
 });
 
+test('dense unison painting keeps new colors and note tails without unbounded overdraw', () => {
+  const { renderer, shapes } = noteShapeRenderer();
+  const settings = { ...DEFAULT_SETTINGS, noteStyle: 'solid', glow: 0, colorMode: 'track' };
+  const note = { midi: 60, time: 1, duration: 1, track: 0 };
+  const notes = Array.from({ length: 75_000 }, () => note);
+  notes.push({ ...note, track: 1 }, { ...note, duration: 2 }, { ...note, midi: 64 });
+  const song = { notes };
+  for (let i = 0; i < 2; i++) {
+    shapes.length = 0;
+    renderer.render({ song, time: .5, settings });
+    assert.equal(renderer.visibleNotes.length, 75_003);
+    assert.equal(shapes.length, 11);
+    assert.equal(shapes.at(-2).height, shapes[0].height * 2);
+    assert.equal(renderer.notePaints.size, 3);
+  }
+});
+
 function noteShapeRenderer() {
   const renderer = collectionRenderer();
   renderer.canvas.height = 1000;

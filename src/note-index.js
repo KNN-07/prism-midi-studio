@@ -1,6 +1,10 @@
 const indexes = new WeakMap();
 export const EMPTY_NOTES = Object.freeze([]);
 
+// Undo snapshots keep their note arrays alive. Rebuild the tree only if the
+// user returns to that snapshot, instead of retaining one tree per edit.
+export function releaseNoteIndex(notes) { indexes.delete(notes); }
+
 /** Query onset-sorted notes that overlap a time window. A maximum-end segment
  * tree skips expired sections without losing earlier, long sustained notes.
  * Song note arrays are immutable after import; replacing or appending notes

@@ -1,9 +1,12 @@
 import { getNoteIndex } from './note-index.js';
 
+const MAX_VOICES = 64;
+
 /** Small, sample-free piano synth and transport scheduler. */
 export class PianoAudio {
   constructor() {
     this.context = null; this.volume = .65; this.voices = new Set(); this.liveVoices = new Map();
+    this.pending = new Array(MAX_VOICES);
     this.song = null; this.nextIndex = 0; this.playing = false; this.lastTime = 0; this.lastContextTime = 0; this.speed = 1;
   }
 
@@ -33,7 +36,7 @@ export class PianoAudio {
 
   _voice(midi, velocity, when, duration = 30) {
     if (!this.context || this.context.state !== 'running') return null;
-    if (this.voices.size >= 64) this._release(this.voices.values().next().value, this.context.currentTime, .025);
+    if (this.voices.size >= MAX_VOICES) this._release(this.voices.values().next().value, this.context.currentTime, .025);
     const ctx = this.context, frequency = 440 * 2 ** ((midi - 69) / 12), level = Math.max(.001, velocity) ** 1.35 * .42;
     const envelope = ctx.createGain(), tone = ctx.createBiquadFilter(), oscillator = ctx.createOscillator(), shimmer = ctx.createOscillator();
     tone.type = 'lowpass'; tone.frequency.setValueAtTime(Math.min(14000, 2300 + frequency * 2.3 + velocity * 4000), when); tone.Q.value = .35;
@@ -80,6 +83,10 @@ export class PianoAudio {
     const now = this.context.currentTime;
     const expected = this.lastTime + (now - this.lastContextTime) * this.speed;
     const restart = !this.playing || song !== this.song || speed !== this.speed || Math.abs(time - expected) > .18;
+    // Voice stealing keeps the latest attacks. Apply that same limit before
+    // allocating Web Audio nodes for a dense chord or a seek into a sustain.
+    const pending = this.pending;
+    let count = 0;
     if (restart) {
       this.stop(); this.song = song; this.playing = true;
       const index = getNoteIndex(song.notes), lo = index.lowerBound(time - .002);
@@ -88,13 +95,21 @@ export class PianoAudio {
       // The shared interval index skips expired history even when a very old
       // note is still held, keeping seeks and speed changes responsive.
       index.forEach(time + .025, time, (n, i) => {
-        if (i < lo && n.time + n.duration > time + .025) this._voice(n.midi, n.velocity * Math.exp(-(time - n.time) * .3), now, (n.time + n.duration - time) / speed);
+        if (i < lo && n.time + n.duration > time + .025) pending[count++ % MAX_VOICES] = n;
       });
     }
     const horizon = time + .14 * speed;
     while (this.nextIndex < song.notes.length && song.notes[this.nextIndex].time <= horizon) {
       const n = song.notes[this.nextIndex++];
-      if (n.time + n.duration > time) this._voice(n.midi, n.velocity, now + Math.max(0, (n.time - time) / speed), Math.max(.025, (n.duration - Math.max(0, time - n.time)) / speed));
+      if (n.time + n.duration > time) pending[count++ % MAX_VOICES] = n;
+    }
+    for (let i = Math.max(0, count - MAX_VOICES); i < count; i++) {
+      const n = pending[i % MAX_VOICES];
+      const held = restart && n.time < time - .002;
+      const velocity = held ? n.velocity * Math.exp(-(time - n.time) * .3) : n.velocity;
+      const when = now + Math.max(0, (n.time - time) / speed);
+      const remaining = (n.duration - Math.max(0, time - n.time)) / speed;
+      this._voice(n.midi, velocity, when, held ? remaining : Math.max(.025, remaining));
     }
     this.speed = speed; this.lastTime = time; this.lastContextTime = now;
   }

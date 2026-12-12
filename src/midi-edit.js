@@ -44,38 +44,73 @@ function normalizeNote(base, patch, adding = false) {
   return note;
 }
 
-function withNotes(song, notes) {
-  notes.sort((a, b) => a.time - b.time || a.midi - b.midi || a.track - b.track);
-  const tracks = (song.tracks || []).map(track => ({ ...track, count: 0 }));
-  let duration = Math.max(1, Number.isFinite(song.duration) ? song.duration : 0);
-  for (const note of notes) {
-    const track = note.track ?? 0;
-    while (tracks.length <= track) tracks.push({ name: `Track ${tracks.length + 1}`, count: 0 });
-    tracks[track].count++;
-    duration = Math.max(duration, note.time + note.duration);
+// Imported notes and the demo are already sorted. Preserve the original order
+// among ties, including when a velocity edit leaves the sort key unchanged.
+function insertionIndex(notes, note, original) {
+  let low = 0, high = notes.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1, other = notes[middle];
+    const order = other.time - note.time || other.midi - note.midi ||
+      (other.track ?? 0) - note.track || middle - original;
+    if (order < 0) low = middle + 1;
+    else high = middle;
   }
+  return low > original ? low - 1 : low;
+}
+
+function withNotes(song, notes, previous, next) {
+  const from = previous ? previous.track ?? 0 : -1;
+  const to = next ? next.track : -1;
+  let tracks = song.tracks;
+  let duration = Math.max(1, Number.isFinite(song.duration) ? song.duration : 0, next ? next.time + next.duration : 0);
+  if (!tracks?.length || !Number.isFinite(song.duration) || (from >= 0 && !Number.isInteger(tracks[from]?.count)) ||
+      (to >= 0 && to < tracks.length && !Number.isInteger(tracks[to]?.count))) {
+    // Also accept callers that provide notes without track metadata.
+    tracks = (tracks || []).map(track => ({ ...track, count: 0 }));
+    for (const note of notes) {
+      const track = note.track ?? 0;
+      while (tracks.length <= track) tracks.push({ name: `Track ${tracks.length + 1}`, count: 0 });
+      tracks[track].count++;
+      duration = Math.max(duration, note.time + note.duration);
+    }
+  } else if (from !== to) {
+    tracks = tracks.slice();
+    while (tracks.length <= to) tracks.push({ name: `Track ${tracks.length + 1}`, count: 0 });
+    if (from >= 0) tracks[from] = { ...tracks[from], count: tracks[from].count - 1 };
+    if (to >= 0) tracks[to] = { ...tracks[to], count: (tracks[to].count ?? 0) + 1 };
+  }
+  // Retain trailing silence, even on deletion of the final note.
   return { ...song, notes, tracks, duration };
 }
 
-/** Immutable note edit. Invalid fields or timing beyond 24 hours leave song
- * unchanged. Pitch/velocity edits preserve timing of longer imported notes. */
-export function editNote(song, index, patch) {
-  if (!Number.isInteger(index) || index < 0 || index >= song.notes.length) return song;
-  const note = normalizeNote(song.notes[index], patch);
-  if (!note) return song;
+/** Return the new selection together with the snapshot. A null index inserts. */
+export function applyNoteChange(song, index, patch) {
+  const adding = index === null;
+  if (!adding && (!Number.isInteger(index) || index < 0 || index >= song.notes.length)) return null;
+  const base = adding ? { midi: 60, time: 0, duration: .5, velocity: .75, track: 0 } : song.notes[index];
+  const note = normalizeNote(base, patch, adding);
+  if (!note) return null;
+  const target = insertionIndex(song.notes, note, adding ? song.notes.length : index);
   const notes = song.notes.slice();
-  notes[index] = note;
-  return withNotes(song, notes);
+  if (target === index) notes[index] = note;
+  else {
+    if (!adding) notes.splice(index, 1);
+    notes.splice(target, 0, note);
+  }
+  return { song: withNotes(song, notes, adding ? null : base, note), index: target };
 }
 
-/** Add a note, using piano defaults for omitted fields; invalid fields are ignored as an operation. */
+export function editNote(song, index, patch) {
+  return index === null ? song : applyNoteChange(song, index, patch)?.song ?? song;
+}
+
 export function addNote(song, note = {}) {
-  const next = normalizeNote({ midi: 60, time: 0, duration: .5, velocity: .75, track: 0 }, note, true);
-  return next ? withNotes(song, [...song.notes, next]) : song;
+  return applyNoteChange(song, null, note)?.song ?? song;
 }
 
-/** Delete one note. Track names and trailing silence are retained, even when empty. */
 export function deleteNote(song, index) {
   if (!Number.isInteger(index) || index < 0 || index >= song.notes.length) return song;
-  return withNotes(song, song.notes.filter((_, i) => i !== index));
+  const notes = song.notes.slice();
+  notes.splice(index, 1);
+  return withNotes(song, notes, song.notes[index], null);
 }

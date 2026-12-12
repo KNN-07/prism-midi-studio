@@ -23,8 +23,11 @@ export class NoteShadowCache {
       return entry;
     }
     const padding = Math.ceil(blur * 2 + Math.max(...strokes.map(stroke => stroke.width)) / 2 + 2);
-    const tileWidth = Math.ceil(width + padding * 2 + 1);
-    const tileHeight = Math.ceil(height + padding * 2 + 1);
+    // The atlas contains only soft shadows. Halve both dimensions for a
+    // broad blur and draw the sharp material directly at output resolution.
+    const ratio = blur >= 8 ? 2 : 1;
+    const tileWidth = Math.ceil((width + padding * 2 + 1) / ratio);
+    const tileHeight = Math.ceil((height + padding * 2 + 1) / ratio);
     const pixels = tileWidth * tileHeight * 3;
     if (pixels > this.maxPixels) return null;
     while (this.pixels + pixels > this.maxPixels || this.entries.size >= 128) {
@@ -42,29 +45,29 @@ export class NoteShadowCache {
     // shadow back with shadowOffsetX. Each tile retains one original pass so
     // shadows can be interleaved with fills/strokes in the original order.
     for (let pass = 0; pass < 3; pass++) {
-      const sourceX = pass * tileWidth + padding + (x - Math.floor(x)) - shift;
+      const sourceX = pass * tileWidth + (padding + x - Math.floor(x)) / ratio - shift;
       c.save();
       c.beginPath(); c.rect(pass * tileWidth, 0, tileWidth, tileHeight); c.clip();
-      c.shadowColor = shadow; c.shadowBlur = blur;
+      c.shadowColor = shadow; c.shadowBlur = blur / ratio;
       c.shadowOffsetX = shift; c.shadowOffsetY = 0;
-      c.beginPath(); c.roundRect(sourceX, padding, width, height, Math.min(radius, width / 2, height / 2));
+      c.beginPath(); c.roundRect(sourceX, padding / ratio, width / ratio, height / ratio, Math.min(radius, width / 2, height / 2) / ratio);
       if (pass === 0) {
-        const fill = c.createLinearGradient(sourceX, 0, sourceX + width, 0);
+        const fill = c.createLinearGradient(sourceX, 0, sourceX + width / ratio, 0);
         for (const [offset, color] of stops) fill.addColorStop(offset, color);
         c.fillStyle = fill; c.fill();
       } else {
         c.strokeStyle = strokes[pass - 1].color;
-        c.lineWidth = strokes[pass - 1].width; c.stroke();
+        c.lineWidth = strokes[pass - 1].width / ratio; c.stroke();
       }
       c.restore();
     }
-    entry = { canvas: layer.canvas, tileWidth, tileHeight, padding, pixels };
+    entry = { canvas: layer.canvas, tileWidth, tileHeight, padding, pixels, ratio };
     this.entries.set(key, entry); this.pixels += pixels;
     return entry;
   }
 
   draw(context, entry, pass, x, y) {
     context.drawImage(entry.canvas, pass * entry.tileWidth, 0, entry.tileWidth, entry.tileHeight,
-      Math.floor(x) - entry.padding, y - entry.padding, entry.tileWidth, entry.tileHeight);
+      Math.floor(x) - entry.padding, y - entry.padding, entry.tileWidth * entry.ratio, entry.tileHeight * entry.ratio);
   }
 }

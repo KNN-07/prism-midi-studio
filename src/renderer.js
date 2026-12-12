@@ -35,8 +35,8 @@ export class PianoRenderer {
     this.keys = new Map();
     this.layoutKey = '';
     this.colors = new Map();
-    this.colorKey = '';
     this.notePaints = new Map();
+    this.noteRuns = Array.from({ length: 128 }, () => ({ top: 0, bottom: 0, paint: 0, count: 0 }));
     this.notePaintKey = '';
     this.noteShadows = new NoteShadowCache((width, height) => this.createLayer(width, height));
     this.particleSeeds = new Map();
@@ -71,9 +71,11 @@ export class PianoRenderer {
   }
 
   noteColor(midi, track, settings) {
-    const signature = `${settings.colorMode}:${settings.colorA}:${settings.colorB}`;
-    if (signature !== this.colorKey) {
-      this.colorKey = signature; this.colors.clear();
+    if (this.colorMode !== settings.colorMode || this.colorA !== settings.colorA || this.colorB !== settings.colorB) {
+      this.colorMode = settings.colorMode;
+      this.colorA = settings.colorA;
+      this.colorB = settings.colorB;
+      this.colors.clear();
       this.paletteA = rgb(settings.colorA); this.paletteB = rgb(settings.colorB);
     }
     // Track colors only depend on parity; the other modes ignore the track.
@@ -249,16 +251,29 @@ export class PianoRenderer {
 
   paintBackground(c, hasBackground, settings, width, height, strike, scale) {
     if (!hasBackground) {
-      const aura = c.createRadialGradient(width * 0.5, strike, 0, width * 0.5, strike, width * 0.6);
-      aura.addColorStop(0, rgba(rgb(settings.colorA), 0.027));
-      aura.addColorStop(0.6, rgba(rgb(settings.colorB), 0.012));
-      aura.addColorStop(1, 'rgba(0,0,0,0)');
-      c.fillStyle = aura; c.fillRect(0, 0, width, height);
-      // Fixed stars stay still when playback is paused.
-      for (let i = 0; i < 72; i++) {
-        c.fillStyle = `rgba(174,195,220,${0.05 + hash(i * 3.9) * 0.15})`;
-        const size = (0.35 + hash(i * 7.1) * 0.65) * Math.max(scale, 0.7);
-        c.fillRect(hash(i + 4) * width, hash(i + 73) * strike * 0.96, size, size);
+      const left = rgb(settings.colorA), right = rgb(settings.colorB);
+      // Bake the colored horizon and fixed points of light into the static
+      // background. They never cover a user's photo or video.
+      for (const [position, color] of [[.24, left], [.75, right]]) {
+        const x = position * width;
+        const aura = c.createRadialGradient(x, strike, 0, x, strike, width * .5);
+        aura.addColorStop(0, rgba(color, .14));
+        aura.addColorStop(.45, rgba(color, .044));
+        aura.addColorStop(1, rgba(color, 0));
+        c.fillStyle = aura; c.fillRect(0, 0, width, height);
+      }
+      for (let i = 0; i < 240; i++) {
+        const x = hash(i + 4) * width, y = hash(i + 73) * strike;
+        const color = mix(x < width / 2 ? left : right, [255,255,255], .38);
+        const size = (.55 + hash(i * 7.1) * 1.55) * Math.max(scale, .5);
+        c.fillStyle = rgba(color, .12 + hash(i * 3.9) * .58);
+        c.fillRect(x, y, size, size);
+        if (i % 9 === 0) {
+          const radius = size * 6;
+          const halo = c.createRadialGradient(x, y, 0, x, y, radius);
+          halo.addColorStop(0, rgba(color, .28)); halo.addColorStop(1, rgba(color, 0));
+          c.fillStyle = halo; c.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+        }
       }
     }
     if (settings.grid) {
@@ -284,9 +299,13 @@ export class PianoRenderer {
     if (signature !== this.notePaintKey) {
       this.notePaintKey = signature; this.notePaints.clear(); this.noteShadows.clear();
     }
+    const bloom = glow > 0 && notes.length && 'filter' in c ? this.noteBloom(strike, scale) : null;
+    const mask = bloom?.source.ctx;
+    if (mask) mask.clearRect(0, 0, bloom.source.canvas.width, bloom.source.canvas.height);
+    const dense = notes.length > 512;
+    if (dense) for (const run of this.noteRuns) run.count = 0;
+    const wideStroke = Math.max(1.5, 4 * scale), edgeStroke = Math.max(1, 1.7 * scale);
     for (const note of notes) {
-      const key = this.keys.get(note.midi);
-      const color = this.noteColor(note.midi, note.track || 0, settings);
       const rising = settings.noteDirection === 'up' && !this.liveColumnNotes.has(note);
       const duration = visualNoteDuration(note, settings);
       // Rising file notes grow from note-on, then leave the keyboard at note-off.
@@ -298,36 +317,55 @@ export class PianoRenderer {
       const y = Math.max(-15 * scale, top);
       const h = Math.min(strike + 3 * scale, bottom) - y;
       if (h <= 0) continue;
+      const paintKey = note.midi * 2 + (settings.colorMode === 'track' && note.track % 2 ? 1 : 0);
+      // Large unison stacks can otherwise repaint the same pixels thousands
+      // of times. Keep several translucent layers and preserve each change
+      // in visible endpoints or color. The song itself is untouched.
+      if (dense) {
+        const run = this.noteRuns[note.midi];
+        const first = Math.round(y), last = Math.round(y + h);
+        if (run.top === first && run.bottom === last && run.paint === paintKey) {
+          if (run.count >= 8) continue;
+        } else {
+          run.top = first; run.bottom = last; run.paint = paintKey; run.count = 0;
+        }
+        run.count++;
+      }
+      const key = this.keys.get(note.midi);
       const w = key.w * (key.black ? 0.9 : 0.77);
       const x = key.center - w / 2;
       const radius = Math.min(6 * scale, w * 0.28);
-      const nearTop = clamp((bottom + 30 * scale) / (strike * 0.3), 0.12, 1);
+      const nearTop = clamp((bottom + 30 * scale) / (strike * 0.26), 0.22, 1);
       c.globalAlpha = nearTop;
-      const paintKey = note.midi * 2 + (settings.colorMode === 'track' && note.track % 2 ? 1 : 0);
       let paint = this.notePaints.get(paintKey);
       if (!paint) {
+        const color = this.noteColor(note.midi, note.track || 0, settings);
         // The fill is horizontal, so its coordinates do not change as notes move.
         const fill = c.createLinearGradient(x, 0, x + w, 0);
         let stops;
         if (settings.noteStyle === 'solid') {
           stops = [[0, rgba(color, 0.8)], [0.45, rgba(mix(color, [255,255,255], 0.32), 0.94)], [1, rgba(color, 0.7)]];
         } else {
-          stops = [[0, rgba(color, 0.38)], [0.2, rgba(color, settings.noteStyle === 'outline' ? 0.025 : 0.13)], [0.75, rgba(color, settings.noteStyle === 'outline' ? 0.02 : 0.22)], [1, rgba(color, 0.48)]];
+          stops = [[0, rgba(color, .5)], [.2, rgba(color, settings.noteStyle === 'outline' ? .025 : .30)], [.75, rgba(color, settings.noteStyle === 'outline' ? .02 : .42)], [1, rgba(color, .58)]];
         }
         for (const [offset, stop] of stops) fill.addColorStop(offset, stop);
-        paint = { fill, stops, shadow: rgba(color, 0.95), glow: rgba(color, 0.38 * glow), edge: rgba(mix(color, [255,255,255], 0.3), 0.98) };
+        paint = { fill, stops, shadow: rgba(color, 0.95), glow: rgba(color, 0.38 * glow), edge: rgba(mix(color, [255,255,255], 0.3), 0.98), sheen: rgba(color, 0.05) };
         this.notePaints.set(paintKey, paint);
       }
-      const wideStroke = Math.max(1.5, 4 * scale), edgeStroke = Math.max(1, 1.7 * scale);
-      // Clipped and growing columns keep the direct path: their silhouette
-      // changes each frame, so caching them would churn GPU textures.
-      const sprite = glow > 0 && y === top && (rising ? note.time + duration <= time : note.time >= time)
+      // Blurring all the note silhouettes at once also handles clipped and
+      // growing bars. Browsers without filters reuse individual shadow tiles.
+      if (mask) {
+        mask.fillStyle = paint.shadow;
+        mask.globalAlpha = nearTop;
+        mask.fillRect(x / bloom.ratio, y / bloom.ratio, w / bloom.ratio, h / bloom.ratio);
+      }
+      const sprite = !mask && glow > 0 && y === top && (rising ? note.time + duration <= time : note.time >= time)
         ? this.noteShadows.get(`${paintKey}:${Math.round(naturalHeight * 1e6)}`, {
           x, width: w, height: naturalHeight, radius, blur: glow * 23 * scale,
           shadow: paint.shadow, stops: paint.stops,
           strokes: [{ color: paint.glow, width: wideStroke }, { color: paint.edge, width: edgeStroke }],
         }) : null;
-      c.shadowColor = paint.shadow; c.shadowBlur = sprite ? 0 : glow * 23 * scale;
+      if (!mask) { c.shadowColor = paint.shadow; c.shadowBlur = sprite ? 0 : glow * 23 * scale; }
       if (sprite) this.noteShadows.draw(c, sprite, 0, x, y);
       rounded(c, x, y, w, h, radius); c.fillStyle = paint.fill; c.fill();
       if (sprite) this.noteShadows.draw(c, sprite, 1, x, y);
@@ -339,7 +377,7 @@ export class PianoRenderer {
         rounded(c, x + 2 * scale, y + 2 * scale, w - 4 * scale, h - 4 * scale, radius * 0.7);
         c.strokeStyle = 'rgba(238,255,255,0.34)'; c.lineWidth = 0.8 * scale; c.stroke();
         const shine = c.createLinearGradient(x, y, x + w * 0.85, y + Math.min(h, 50 * scale));
-        shine.addColorStop(0, 'rgba(255,255,255,0.32)'); shine.addColorStop(0.48, 'rgba(255,255,255,0)'); shine.addColorStop(1, rgba(color, 0.05));
+        shine.addColorStop(0, 'rgba(255,255,255,0.32)'); shine.addColorStop(0.48, 'rgba(255,255,255,0)'); shine.addColorStop(1, paint.sheen);
         c.fillStyle = shine; c.fill();
         c.beginPath();
         c.moveTo(x + w * 0.2, y + Math.min(h * 0.25, 9 * scale));
@@ -352,7 +390,42 @@ export class PianoRenderer {
         c.fillText(PITCHES[note.midi % 12], key.center, Math.min(strike - 4 * scale, bottom - 5 * scale));
       }
     }
+    if (mask) {
+      const { source, blurred, ratio } = bloom;
+      const width = source.canvas.width, height = source.canvas.height;
+      blurred.ctx.clearRect(0, 0, width, height);
+      blurred.ctx.filter = `blur(${12 * scale / ratio}px)`;
+      blurred.ctx.drawImage(source.canvas, 0, 0);
+      c.globalCompositeOperation = 'lighter';
+      c.globalAlpha = glow * (settings.noteStyle === 'outline' ? .65 : 1);
+      c.drawImage(blurred.canvas, 0, 0, width * ratio, height * ratio);
+      c.globalCompositeOperation = 'source-over';
+    }
     c.globalAlpha = 1; c.shadowBlur = 0;
+  }
+
+  noteBloom(strike, scale) {
+    // Keep the mask small even at native resolution. Only the blurred
+    // light uses these surfaces, never the bars, labels or key edges.
+    const ratio = Math.max(2, 4 * scale);
+    const width = Math.ceil(this.canvas.width / ratio);
+    const height = Math.ceil(strike / ratio);
+    const layer = this.resizeBloom(this.noteLayer, width, height);
+    if (layer) { this.noteLayer = layer; layer.ratio = ratio; }
+    return layer;
+  }
+
+  resizeBloom(layer, width, height) {
+    if (!layer) {
+      const source = this.createLayer(width, height), blurred = this.createLayer(width, height);
+      if (!source || !blurred || !('filter' in blurred.ctx)) return null;
+      layer = { source, blurred };
+    }
+    for (const surface of [layer.source, layer.blurred]) {
+      if (surface.canvas.width !== width) surface.canvas.width = width;
+      if (surface.canvas.height !== height) surface.canvas.height = height;
+    }
+    return layer;
   }
 
   drawRadiance(active, strike, height, scale, settings) {
@@ -395,10 +468,10 @@ export class PianoRenderer {
       const radius = Math.max(30 * scale, key.w * 2.6);
       const halo = c.createRadialGradient(key.center, strike, 0, key.center, strike, radius);
       halo.addColorStop(0, rgba(color, 0.85 * settings.glow / 100));
-      halo.addColorStop(0.2, rgba(color, 0.24 * settings.glow / 100)); halo.addColorStop(1, rgba(color, 0));
+      halo.addColorStop(0.25, rgba(color, .48 * settings.glow / 100)); halo.addColorStop(1, rgba(color, 0));
       c.fillStyle = halo; c.fillRect(key.center - radius, strike - radius, radius * 2, radius * 2);
       const beam = c.createLinearGradient(0, strike, 0, strike - height * 0.3);
-      beam.addColorStop(0, rgba(color, 0.055 * settings.glow / 100)); beam.addColorStop(1, rgba(color, 0));
+      beam.addColorStop(0, rgba(color, .14 * settings.glow / 100)); beam.addColorStop(1, rgba(color, 0));
       c.fillStyle = beam; c.fillRect(key.center - key.w * 0.8, strike - height * 0.3, key.w * 1.6, height * 0.3);
     }
     c.globalCompositeOperation = 'source-over';
@@ -431,27 +504,27 @@ export class PianoRenderer {
       const gradient = c.createLinearGradient(0, strike, 0, strike - extent);
       gradient.addColorStop(0, rgba(color, 0.16 * fade)); gradient.addColorStop(0.2, rgba(color, 0.65 * fade));
       gradient.addColorStop(0.7, rgba(color, 0.38 * fade)); gradient.addColorStop(1, rgba(color, 0));
-      let glowGradient;
-      if (g) {
-        glowGradient = g.createLinearGradient(0, strike, 0, strike - extent);
-        glowGradient.addColorStop(0, rgba(color, .16 * fade)); glowGradient.addColorStop(.2, rgba(color, .65 * fade));
-        glowGradient.addColorStop(.7, rgba(color, .38 * fade)); glowGradient.addColorStop(1, rgba(color, 0));
-      }
+      c.strokeStyle = gradient;
+      if (g) g.strokeStyle = gradient;
+      else { c.shadowColor = rgba(color, .8 * glow); c.shadowBlur = 12 * scale * glow; }
+      // Build each strand once for both the sharp and glow passes.
+      const sharePath = g && typeof Path2D !== 'undefined';
       for (let strand = 0; strand < 3; strand++) {
-        c.beginPath(); if (g) g.beginPath();
+        const path = sharePath ? new Path2D() : c;
+        if (!sharePath) { c.beginPath(); if (g) g.beginPath(); }
         for (let j = 0; j <= 45; j++) {
           const progress = j / 45;
           const curl = Math.sin(progress * 10.5 - time * 1.7 + note.midi * 0.7 + strand * 1.7);
           const bend = Math.sin(progress * 5 + time * 0.5 + note.midi) * progress;
           const x = key.center + (curl * (0.2 + progress) + bend * 1.4) * this.keyWidth * (0.5 + turbulence * 2) * progress;
           const y = strike - progress * extent;
-          if (!j) c.moveTo(x, y); else c.lineTo(x, y);
-          if (g) { if (!j) g.moveTo(x, y); else g.lineTo(x, y); }
+          if (!j) path.moveTo(x, y); else path.lineTo(x, y);
+          if (g && !sharePath) { if (!j) g.moveTo(x, y); else g.lineTo(x, y); }
         }
-        c.strokeStyle = gradient; c.lineWidth = (strand ? 1.25 : 3.5) * scale;
-        c.shadowColor = rgba(color, .8 * glow); c.shadowBlur = g ? 0 : 12 * scale * glow;
-        c.stroke();
-        if (g) { g.strokeStyle = glowGradient; g.lineWidth = c.lineWidth; g.stroke(); }
+        c.lineWidth = (strand ? 1.25 : 3.5) * scale;
+        if (g) g.lineWidth = c.lineWidth;
+        if (sharePath) { c.stroke(path); g.stroke(path); }
+        else { c.stroke(); if (g) g.stroke(); }
         strokes++;
       }
     }
@@ -474,16 +547,9 @@ export class PianoRenderer {
     const top = Math.floor(strike - height * .53 - padding);
     const width = Math.ceil((this.canvas.width + padding * 2) / 2);
     const layerHeight = Math.ceil((strike - top + padding) / 2);
-    let layer = this.ribbonLayer;
-    if (!layer) {
-      const source = this.createLayer(width, layerHeight), blurred = this.createLayer(width, layerHeight);
-      if (!source || !blurred || !('filter' in blurred.ctx)) return null;
-      layer = this.ribbonLayer = { source, blurred };
-    }
-    for (const surface of [layer.source, layer.blurred]) {
-      if (surface.canvas.width !== width) surface.canvas.width = width;
-      if (surface.canvas.height !== layerHeight) surface.canvas.height = layerHeight;
-    }
+    const layer = this.resizeBloom(this.ribbonLayer, width, layerHeight);
+    if (!layer) return null;
+    this.ribbonLayer = layer;
     layer.padding = padding; layer.top = top;
     return layer;
   }
@@ -495,9 +561,12 @@ export class PianoRenderer {
     const perNote = Math.min(Math.floor(1800 / Math.max(1, sourceCount)), Math.round(25 + settings.particleAmount * 2.7));
     const turbulence = settings.turbulence / 100;
     const rise = height * (0.2 + settings.particleSpeed * 0.004);
+    const sizeScale = Math.max(0.8, scale);
     c.globalCompositeOperation = 'lighter';
     for (let source = notes.length - sourceCount; source < notes.length; source++) {
       const note = notes[source];
+      const end = note.time + visualNoteDuration(note, settings);
+      if (time < note.time || time - end >= 1.95) continue;
       const key = this.keys.get(note.midi);
       const color = this.noteColor(note.midi, note.track || 0, settings);
       const particles = this.particleParameters(note, perNote);
@@ -507,9 +576,9 @@ export class PianoRenderer {
       for (let i = 0; i < perNote; i++) {
         const offset = i * 7;
         const life = particles[offset];
-        const age = ((time - note.time + particles[offset + 1]) % life + life) % life;
+        const age = (time - note.time + particles[offset + 1]) % life;
         const emittedAt = time - age;
-        if (emittedAt < note.time || emittedAt > note.time + visualNoteDuration(note, settings)) continue;
+        if (emittedAt < note.time || emittedAt > end) continue;
         const progress = age / life;
         const spread = particles[offset + 2] * this.keyWidth * 0.75;
         const drift = particles[offset + 3] * this.keyWidth * age * (1 + turbulence * 3.5);
@@ -517,7 +586,7 @@ export class PianoRenderer {
         let x = key.center + spread + drift + curl;
         let y = strike - age * rise * particles[offset + 4];
         const alpha = Math.pow(1 - progress, 1.2) * particles[offset + 5] * Math.min(1, age * 12 + 0.6);
-        const size = particles[offset + 6] * Math.max(0.8, scale);
+        const size = particles[offset + 6] * sizeScale * (style === 'sparks' ? 1.24 : 1);
         c.globalAlpha = alpha;
         c.fillStyle = i % 9 === 0 ? bright : normal;
         if (style === 'stars') {
@@ -563,8 +632,6 @@ export class PianoRenderer {
           c.globalAlpha = alpha * 0.65; c.lineWidth = size * 0.6;
           c.beginPath(); c.moveTo(x, y); c.lineTo(x - drift * 0.04, y + (3 + age * 4) * scale); c.stroke();
         } else {
-          c.globalAlpha = alpha;
-          c.fillStyle = i % 9 === 0 ? bright : normal;
           c.fillRect(x, y, size, size);
         }
       }
@@ -621,17 +688,18 @@ export class PianoRenderer {
 
   paintKeyboard(c, active, strike, keyHeight, width, scale, settings) {
     c.fillStyle = '#080a0e'; c.fillRect(0, strike, width, keyHeight);
+    const ivory = c.createLinearGradient(0, strike, 0, strike + keyHeight);
+    ivory.addColorStop(0, '#939ca9'); ivory.addColorStop(0.1, '#d6dbe3');
+    ivory.addColorStop(0.75, '#e6e8ee'); ivory.addColorStop(1, '#b6bdc9');
     for (const [midi, key] of this.keys) {
       if (key.black) continue;
       const note = active.get(midi);
       const color = note ? this.noteColor(midi, note.track || 0, settings) : null;
-      const gradient = c.createLinearGradient(0, strike, 0, strike + keyHeight);
+      const gradient = color ? c.createLinearGradient(0, strike, 0, strike + keyHeight) : ivory;
       if (color) {
-        gradient.addColorStop(0, rgba(mix(color, [255,255,255], 0.62), 1));
-        gradient.addColorStop(0.35, rgba(mix(color, [217,229,243], 0.55), 1));
-        gradient.addColorStop(1, rgba(mix(color, [165,178,197], 0.72), 1));
-      } else {
-        gradient.addColorStop(0, '#939ca9'); gradient.addColorStop(0.1, '#d6dbe3'); gradient.addColorStop(0.75, '#e6e8ee'); gradient.addColorStop(1, '#b6bdc9');
+        gradient.addColorStop(0, rgba(mix(color, [255,255,255], .72), 1));
+        gradient.addColorStop(.35, rgba(color, 1));
+        gradient.addColorStop(1, rgba(mix(color, [165,178,197], .38), 1));
       }
       c.fillStyle = gradient;
       rounded(c, key.x + Math.max(0.45, scale * 0.75), strike + 1, key.w - Math.max(0.9, scale * 1.5), keyHeight - 5 * scale, 2.8 * scale); c.fill();

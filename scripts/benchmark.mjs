@@ -1,6 +1,8 @@
 import { performance } from 'node:perf_hooks';
 import { encodeMidi, parseMidi } from '../src/midi.js';
 import { getNoteIndex } from '../src/note-index.js';
+import { applyNoteChange } from '../src/midi-edit.js';
+import { buildTimeline } from '../src/timeline.js';
 
 const runs = 5;
 
@@ -36,6 +38,9 @@ const encodedOverlapping = encodeMidi(overlapping);
 const multitrack = {
   bpm: 120,
   duration: 1000,
+  tracks: Array.from({ length: 512 }, (_, i) => ({
+    name: `Track ${i + 1}`, count: Math.floor((100_000 + 511 - i) / 512),
+  })),
   notes: Array.from({ length: 100_000 }, (_, i) => ({
     midi: 36 + i % 72, time: i / 100, duration: .005,
     velocity: .7, track: i % 512, channel: i % 16,
@@ -59,4 +64,12 @@ benchmark('MIDI parse: 75,000 overlapping same-pitch notes', () => {
 benchmark('MIDI export: 100,000 notes across 512 tracks', () => {
   const bytes = encodeMidi(multitrack);
   if (!bytes.byteLength) throw new Error('MIDI export was empty.');
+});
+benchmark('Editor: move a note from 900s to 1s in 100,000 notes', () => {
+  const result = applyNoteChange(multitrack, 90_000, { time: 1 });
+  if (result.song.notes[result.index].time !== 1) throw new Error('Edited selection was lost.');
+});
+benchmark('Timeline: project 100,000 notes onto a 1,000-pixel overview', () => {
+  const overview = buildTimeline(multitrack, 1000, false);
+  if (!overview.marks.length) throw new Error('Timeline was empty.');
 });

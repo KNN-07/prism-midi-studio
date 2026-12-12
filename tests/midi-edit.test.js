@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addNote, deleteNote, editNote, MAX_EDIT_TIME, noteName, snapTime } from '../src/midi-edit.js';
+import { addNote, applyNoteChange, deleteNote, editNote, MAX_EDIT_TIME, noteName, snapTime } from '../src/midi-edit.js';
 import { encodeMidi, parseMidi } from '../src/midi.js';
 import { getNoteIndex } from '../src/note-index.js';
 
@@ -154,4 +154,54 @@ test('edited notes survive MIDI export and import with timing, velocity and trac
     assert.ok(Math.abs(actual.velocity - expected.velocity) <= 1 / 127);
     assert.equal(restored.tracks[actual.track].name, song.tracks[expected.track].name);
   }
+});
+
+test('adding to tracks without counts reconstructs their metadata once', () => {
+  const base = fixture();
+  const song = { ...base, tracks: base.tracks.map(({ name }) => ({ name })) };
+  const result = addNote(song, { track: 1 });
+  assert.deepEqual(result.tracks.map(track => track.count), base.tracks.map((track, i) => track.count + (i === 1 ? 1 : 0)));
+  assert.equal(song.tracks[1].count, undefined);
+  const incomplete = addNote({ notes: base.notes, tracks: [] }, {});
+  assert.deepEqual(incomplete.tracks.map(track => track.count), [3, 1]);
+  assert.equal(incomplete.duration, 2.75);
+});
+
+test('binary insertion preserves stable ties and returns the new selection', () => {
+  const base = fixture();
+  let song = { ...base, notes: [], tracks: base.tracks.map(t => ({ ...t, count: 0 })) };
+  for (let i = 0; i < 240; i++) {
+    const index = i % 3 === 0 ? null : i * 37 % song.notes.length;
+    const patch = { midi: 60 + i % 2, track: Math.floor(i / 7) % 3, time: Math.floor(i / 5) % 4 };
+    const result = applyNoteChange(song, index, patch);
+    const expected = song.notes.slice();
+    const selected = result.song.notes[result.index];
+    assert.equal(selected.midi, patch.midi);
+    assert.equal(selected.time, patch.time);
+    assert.equal(selected.track, patch.track);
+    assert.ok(!song.notes.includes(selected));
+    if (index === null) expected.push(selected);
+    else expected[index] = selected;
+    expected.sort((a, b) => a.time - b.time || a.midi - b.midi || a.track - b.track);
+    assert.equal(result.index, expected.indexOf(selected));
+    assert.ok(expected.every((n, j) => result.song.notes[j] === n));
+    result.song.tracks.forEach((track, j) => assert.equal(track.count, expected.filter(n => n.track === j).length));
+    song = result.song;
+  }
+});
+
+test('one edit reads logarithmically many sort keys and shares unchanged track metadata', () => {
+  let reads = 0;
+  const song = {
+    duration: 4000,
+    tracks: [{ name: 'Piano', count: 100000 }],
+    notes: Array.from({length: 100000}, (_, i) => ({
+      get time() { reads++; return i / 100; },
+      track: 0, midi: 60, duration: .2, velocity: .4,
+    })),
+  };
+  const result = applyNoteChange(song, 99000, { time: .055 });
+  assert.equal(result.index, 6);
+  assert.equal(result.song.tracks, song.tracks);
+  assert.ok(reads < 30, `expected a binary search, got ${reads} time reads`);
 });

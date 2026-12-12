@@ -8,7 +8,7 @@ Turn your piano performances into glowing notes, flowing ribbons, and reactive l
 
 ![PRISM MIDI Studio showing the First light demo with Aurora colors, falling notes, flowing ribbons, and an illuminated piano keyboard](docs/images/prism-midi-studio.png)
 
-*The included First light demo, shown with the Aurora preset.*
+*The included First light demo with the Aurora preset in the earlier desktop layout.*
 
 No account. No installation to try it. Your MIDI files and background media stay on your device.
 
@@ -25,16 +25,18 @@ No account. No installation to try it. Your MIDI files and background media stay
 ## From notes to light
 
 1. **[Open the studio](https://knn-07.github.io/prism-midi-studio/)** and press **Play** to try *First light*, or choose **Import MIDI** to load your performance.
-2. **Choose a preset** and make it yours using the Effects, Color, and Scene controls.
+2. **Choose a preset** or select **View all** to browse all ten looks. Fine-tune it using the Effects, Color, and Scene controls.
 3. **Choose Export video** to record your performance or save an image.
 
-For rising MIDI notes, choose **Scene → Note direction → Up from keyboard**. Bars grow upward as notes play and continue rising after release. **Down to keyboard** keeps the original falling-note view. **Travel time** controls how long notes take to cross the canvas in either direction. The direction is saved with your look and applies to images and video exports; music still plays forward.
+Select the song title to see details or reload the demo. Use the fit button above the preview to zoom the keyboard to your performance. Press it again to restore all 88 keys. Drag across the timeline to scrub, or use the five-second skip buttons beside Play.
 
-For quick corrections, switch to **MIDI editor** above the preview. Select a note to change its pitch, start, length, or velocity; drag it to move it, or drag its right edge to resize. Use **Add note** or double-click an empty area to draw a note. Changes apply to playback and the visualizer immediately and stay in this session; choose **Download MIDI** to keep them before reloading or importing another performance.
+For rising MIDI notes, choose **Scene → Direction → Up from keyboard**. Bars grow upward as notes play and continue rising after release. **Down to keyboard** keeps the falling-note view. **Travel time** controls how long notes take to cross the canvas in either direction. The direction is saved with your look and applies to images and video exports. Music still plays forward.
+
+For quick corrections, switch to **MIDI editor** above the preview. Select a note to change its pitch, start, length, or velocity. Drag it to move it, or drag its right edge to resize. Use **Add note** or double-click an empty area to draw a note. On a touchscreen, enable **Draw** to drag notes and disable it to scroll. Changes apply to playback and the visualizer immediately. Choose **Download MIDI** to keep them before reloading or importing another performance.
 
 The editor uses seconds for timing, with optional snapping based on the performance's initial BPM. MIDI downloads write note timings and track names at a constant tempo; they do not preserve the original tempo map, pedal controllers, or other non-note events. Overlapping repetitions of the same pitch on the same channel can have different release lengths when reopened in MIDI software.
 
-For live input, connect a MIDI keyboard and choose **Connect a keyboard**. No keyboard handy? Use `A W S E D F T G Y H U J K` to play from C4.
+For live input, connect a MIDI keyboard and choose **MIDI input** (the piano icon on smaller screens). In Visualizer, you can also use `A W S E D F T G Y H U J K` to play from C4.
 
 | Shortcut | Action |
 | --- | --- |
@@ -55,7 +57,7 @@ Video recording runs **in real time**, from the start of the performance at 1× 
 
 Audio comes from PRISM's built-in synthesized piano. Background videos are visual only; microphone and external-instrument audio are not recorded. Live keyboard input is visualized but is not saved as a MIDI performance for later export.
 
-For lighter graphics usage, choose **Scene → Preview quality → Low power**. Preview quality does not reduce the resolution of saved images or your chosen video export.
+For lighter graphics usage, choose **Scene → Quality → Low power**. This limits the preview to 720p and 30 fps. Saved images and videos keep their export resolution.
 
 <details>
 <summary>Supported MIDI files and playback details</summary>
@@ -84,18 +86,20 @@ PRISM uses vanilla JavaScript, Canvas 2D, and the Web Audio API, with no runtime
 
 ```sh
 npm test                 # Automated tests
-npm run benchmark        # MIDI parsing, indexing, and export timings
+npm run benchmark        # MIDI, note indexing, editing, timeline and export timings
 npm run build            # Create the static dist/ directory
 node scripts/serve.mjs --dist
 ```
 
 The static build can be served by any static web host. The public demo is hosted on GitHub Pages from the `gh-pages` branch. Source pushes to `main` run tests and build a downloadable artifact; they do not automatically update the public demo. Opening `index.html` directly via `file://` is unsupported because browsers restrict JavaScript modules.
 
-Rendering uses an on-demand frame loop, indexed note queries, bounded texture caches, and cached static layers to reduce repeated work. Hidden previews stop drawing, and preview quality controls pixel and frame-rate budgets independently of export settings.
+The preview uses an on-demand frame loop and indexed note queries. It batches note glows into one reduced-resolution blur on supported browsers and draws the note shapes at full canvas resolution. The timeline reuses note positions across color changes. In the editor, the playhead moves independently of the piano roll so playback can advance without redrawing every note. Hidden previews stop drawing.
 
 | Location | Purpose |
 | --- | --- |
-| `src/app.js` | Studio UI, transport, settings, and export |
+| `src/app.js` | Workspace state, playback, settings, and export |
+| `src/studio-ui.js`, `src/icons.js`, `src/preset-art.js` | Studio controls, icons, and preset previews |
+| `src/timeline.js` | Performance overview and time labels |
 | `src/renderer.js` | Piano, notes, lighting, and particles |
 | `src/midi.js`, `src/audio.js`, `src/live-midi.js` | MIDI files, demo composition, synthesis, and live input |
 | `src/midi-editor.js`, `src/midi-edit.js` | Piano-roll editor and immutable note editing |
